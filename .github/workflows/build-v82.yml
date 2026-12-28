@@ -1,5 +1,5 @@
 
-name: Build UsahoDen v177 - Kartu Laporan Usaha
+name: Build UsahoDen v178 - Kartu Laporan Usaha
 
 on:
   workflow_dispatch:
@@ -22,19 +22,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate and extract source ZIP v177
+      - name: Locate and extract source ZIP v178
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Memeriksa source ZIP v177..."
+          echo "Mencari source ZIP v178..."
 
           ZIP_FILE="$(find . -maxdepth 8 -type f \
-            -iname 'UsahoDen-v177-Header-Kasir-Responsif-Source*.zip' \
+            -iname 'UsahoDen-v178-Kartu-Laporan-Usaha-Source*.zip' \
             -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Source ZIP v177 tidak ditemukan."
+            echo "ERROR: Source ZIP v178 tidak ditemukan."
+            echo "Pastikan ZIP sudah diunggah ke repository."
             echo "Daftar ZIP yang tersedia:"
             find . -maxdepth 8 -type f -iname '*.zip' -print
             exit 1
@@ -50,8 +51,7 @@ jobs:
             -print -quit | sed 's#/app/build.gradle$##')"
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: app/build.gradle tidak ditemukan."
-            find "$RUNNER_TEMP/usaho-source" -maxdepth 5 -type f | head -100
+            echo "ERROR: Struktur proyek Android tidak ditemukan."
             exit 1
           fi
 
@@ -89,7 +89,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses \
             >/dev/null 2>&1 || true
 
@@ -171,7 +170,26 @@ jobs:
           grep -Eq 'versionCode[[:space:]]+177' app/build.gradle
           grep -Fq "3.22.37-v177-responsive-header-kasir" app/build.gradle
 
-          echo "Application ID dan versi source sesuai."
+          echo "Identitas aplikasi sesuai."
+          echo "Source fitur kartu laporan v178 terdeteksi."
+
+          test -f README-v178-KARTU-LAPORAN.txt
+
+      - name: Verify report feature in source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          INDEX="$PROJECT_DIR/app/src/main/assets/index.html"
+          ACTIVITY="$PROJECT_DIR/app/src/main/java/com/tokoku/app/MainActivity.java"
+
+          test -s "$INDEX"
+          test -s "$ACTIVITY"
+
+          grep -qi "Kartu Laporan" "$INDEX"
+          grep -qi "Bagikan Kartu Laporan" "$INDEX"
+
+          echo "Penanda fitur kartu laporan ditemukan."
 
       - name: Build signed release APK
         shell: bash
@@ -233,7 +251,7 @@ jobs:
             exit 1
           fi
 
-          echo "Fingerprint APK cocok dengan keystore."
+          echo "Fingerprint APK cocok dengan keystore lama."
 
       - name: Verify APK package and version
         shell: bash
@@ -264,15 +282,15 @@ jobs:
           mkdir -p output
 
           cp "$APK" \
-            output/UsahoDen-v177-Kartu-Laporan-Usaha.apk
+            output/UsahoDen-v178-Kartu-Laporan-Usaha.apk
 
           ls -lh output/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UsahoDen-v177-Kartu-Laporan-Usaha
-          path: output/UsahoDen-v177-Kartu-Laporan-Usaha.apk
+          name: UsahoDen-v178-Kartu-Laporan-Usaha
+          path: output/UsahoDen-v178-Kartu-Laporan-Usaha.apk
           if-no-files-found: error
           retention-days: 14
 
