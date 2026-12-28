@@ -1,5 +1,5 @@
 
-name: Build UsahoDen v177 - Header Kasir Responsif
+name: Build UsahoDen v177 - Kartu Laporan Usaha
 
 on:
   workflow_dispatch:
@@ -28,11 +28,11 @@ jobs:
           set -euo pipefail
 
           ZIP_FILE="$(find . -maxdepth 6 -type f \
-            -iname 'UsahoDen-v177-Header-Kasir-Responsif-Source.zip' \
+            -name 'UsahoDen-v177-Header-Kasir-Responsif-Source(2).zip' \
             -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "Source ZIP v177 tidak ditemukan."
+            echo "Source ZIP hasil integrasi v177 tidak ditemukan."
             find . -maxdepth 6 -type f -iname '*.zip' -print || true
             exit 1
           fi
@@ -84,14 +84,16 @@ jobs:
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
           set -o pipefail
 
-      - name: Install Android SDK packages - PATOKAN ABANG
+      - name: Install Android SDK packages - PATOKAN
         shell: bash
         run: |
           set -euo pipefail
 
-          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools"
-          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35"
-          sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
+          SDKMANAGER="$(command -v sdkmanager)"
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-35"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
 
           test -d "$ANDROID_HOME/platform-tools"
           test -d "$ANDROID_HOME/platforms/android-35"
@@ -108,7 +110,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
 
-      - name: Decode and verify existing signing keystore
+      - name: Decode existing signing keystore
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.TOKOKU_KEYSTORE_BASE64 }}
@@ -122,7 +124,7 @@ jobs:
              [ -z "${KEYSTORE_PASSWORD:-}" ] || \
              [ -z "${KEY_ALIAS:-}" ]; then
             echo "Secrets keystore lama belum lengkap."
-            echo "Build dihentikan untuk menjaga kompatibilitas update."
+            echo "Build dihentikan demi menjaga kompatibilitas update."
             exit 1
           fi
 
@@ -135,106 +137,115 @@ jobs:
             -storepass "$KEYSTORE_PASSWORD" \
             -alias "$KEY_ALIAS" >/dev/null
 
-          # Ambil fingerprint sertifikat keystore.
-          keytool -list -v \
-            -keystore "$KEYSTORE" \
-            -storepass "$KEYSTORE_PASSWORD" \
-            -alias "$KEY_ALIAS" \
-            > "$RUNNER_TEMP/keystore-info.txt"
-
-          KEYSTORE_SHA256="$(
-            grep -m1 'SHA256:' "$RUNNER_TEMP/keystore-info.txt" \
-            | sed 's/.*SHA256: //' \
-            | tr -d ':[:space:]' \
-            | tr '[:lower:]' '[:upper:]'
-          )"
-
-          test -n "$KEYSTORE_SHA256" || {
-            echo "Fingerprint keystore tidak berhasil dibaca."
-            exit 1
-          }
-
           {
             echo "TOKOKU_KEYSTORE_FILE=$KEYSTORE"
             echo "TOKOKU_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
             echo "TOKOKU_KEY_ALIAS=$KEY_ALIAS"
             echo "TOKOKU_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-            echo "KEYSTORE_SHA256=$KEYSTORE_SHA256"
           } >> "$GITHUB_ENV"
 
-          echo "Fingerprint SHA-256 keystore berhasil dibaca."
-          echo "Fingerprint: $KEYSTORE_SHA256"
-
-      - name: Verify identity and build signed APK
+      - name: Verify source identity and version
         shell: bash
         run: |
           set -euo pipefail
 
           cd "$PROJECT_DIR"
 
-          grep -Fq "applicationId 'com.tokoku.app'" app/build.gradle
+          grep -Eq "applicationId ['\"]com\.tokoku\.app['\"]" app/build.gradle
           grep -Eq 'versionCode[[:space:]]+177' app/build.gradle
-          grep -Fq \
-            "versionName '3.22.37-v177-responsive-header-kasir'" \
-            app/build.gradle
+          grep -Fq "versionName '3.22.37-v177-responsive-header-kasir'" app/build.gradle
+
+          echo "Identitas aplikasi dan versi source sesuai."
+
+      - name: Build signed release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
 
           gradle :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK signature and identity
+      - name: Verify APK signature and certificate
         shell: bash
         run: |
           set -euo pipefail
 
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          KEYSTORE="$TOKOKU_KEYSTORE_FILE"
 
           test -s "$APK"
 
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
           "$APKSIGNER" verify --verbose --print-certs "$APK" \
-            | tee "$RUNNER_TEMP/apk-signature.txt"
+            | tee "$RUNNER_TEMP/apk-certificate.txt"
 
-          APK_SHA256="$(
-            grep -m1 'Signer #1 certificate SHA-256 digest:' \
-              "$RUNNER_TEMP/apk-signature.txt" \
-            | awk '{print $NF}' \
-            | tr -d ':[:space:]' \
-            | tr '[:lower:]' '[:upper:]'
-          )"
+          keytool -list -v \
+            -keystore "$KEYSTORE" \
+            -storepass "$TOKOKU_KEYSTORE_PASSWORD" \
+            -alias "$TOKOKU_KEY_ALIAS" \
+            | tee "$RUNNER_TEMP/keystore-certificate.txt"
 
-          test -n "$APK_SHA256" || {
-            echo "Fingerprint sertifikat APK tidak ditemukan."
-            exit 1
-          }
+          APK_FINGERPRINT="$(grep -m1 'certificate SHA-256 digest:' \
+            "$RUNNER_TEMP/apk-certificate.txt" \
+            | sed 's/.*digest: //' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
 
-          if [ "$APK_SHA256" != "$KEYSTORE_SHA256" ]; then
-            echo "Fingerprint APK tidak cocok dengan keystore."
+          KEY_FINGERPRINT="$(grep -m1 'SHA256:' \
+            "$RUNNER_TEMP/keystore-certificate.txt" \
+            | sed 's/.*SHA256: //' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          if [ -z "$APK_FINGERPRINT" ] || [ -z "$KEY_FINGERPRINT" ]; then
+            echo "Fingerprint sertifikat tidak berhasil dibaca."
             exit 1
           fi
 
-          echo "Fingerprint APK cocok dengan keystore yang digunakan."
+          if [ "$APK_FINGERPRINT" != "$KEY_FINGERPRINT" ]; then
+            echo "Fingerprint APK berbeda dari keystore."
+            echo "Build dihentikan."
+            exit 1
+          fi
 
-          "$AAPT" dump badging "$APK" \
-            | tee "$RUNNER_TEMP/apk-info.txt"
+          echo "Fingerprint APK cocok dengan keystore lama."
+
+      - name: Verify APK package and version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" \
+            dump badging "$APK" | tee "$RUNNER_TEMP/apk-info.txt"
 
           grep -Fq "package: name='com.tokoku.app'" \
             "$RUNNER_TEMP/apk-info.txt"
+
           grep -Fq "versionCode='177'" \
             "$RUNNER_TEMP/apk-info.txt"
 
+      - name: Prepare APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+
           mkdir -p output
+
           cp "$APK" \
-            output/UsahoDen-v177-Header-Kasir-Responsif.apk
+            output/UsahoDen-v177-Kartu-Laporan-Usaha.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UsahoDen-v177-Header-Kasir-Responsif
-          path: output/UsahoDen-v177-Header-Kasir-Responsif.apk
+          name: UsahoDen-v177-Kartu-Laporan-Usaha
+          path: output/UsahoDen-v177-Kartu-Laporan-Usaha.apk
           if-no-files-found: error
           retention-days: 14
 
       - name: Cleanup temporary keystore
         if: always()
         shell: bash
-        run: rm -f "$RUNNER_TEMP/usahoden-existing.jks"
+        run: |
+          rm -f "$RUNNER_TEMP/usahoden-existing.jks"
