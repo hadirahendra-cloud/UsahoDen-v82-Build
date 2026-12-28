@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java Temurin 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -27,7 +27,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="$(find . -maxdepth 6 -type f -iname 'UsahoDen-v177-Header-Kasir-Responsif-Source.zip' -print -quit)"
+          ZIP_FILE="$(find . -maxdepth 6 -type f \
+            -iname 'UsahoDen-v177-Header-Kasir-Responsif-Source.zip' \
+            -print -quit)"
 
           if [ -z "$ZIP_FILE" ]; then
             echo "Source ZIP v177 tidak ditemukan."
@@ -38,7 +40,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/usaho-source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/usaho-source"
 
-          PROJECT_DIR="$(find "$RUNNER_TEMP/usaho-source" -type f -path '*/app/build.gradle' -print -quit | sed 's#/app/build.gradle$##')"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/usaho-source" \
+            -type f -path '*/app/build.gradle' \
+            -print -quit | sed 's#/app/build.gradle$##')"
 
           test -n "$PROJECT_DIR" || {
             echo "app/build.gradle tidak ditemukan."
@@ -59,7 +63,8 @@ jobs:
             exit 1
           }
 
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager -print -quit 2>/dev/null || true)"
 
           if [ -z "$SDKMANAGER" ]; then
             echo "sdkmanager tidak ditemukan."
@@ -84,11 +89,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          SDKMANAGER="$(command -v sdkmanager)"
-
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools"
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-35"
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
+          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools"
+          sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35"
+          sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
 
           test -d "$ANDROID_HOME/platform-tools"
           test -d "$ANDROID_HOME/platforms/android-35"
@@ -103,10 +106,9 @@ jobs:
             -O "$RUNNER_TEMP/gradle.zip"
 
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-
           echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
 
-      - name: Decode existing signing keystore
+      - name: Decode and verify existing signing keystore
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.TOKOKU_KEYSTORE_BASE64 }}
@@ -120,7 +122,7 @@ jobs:
              [ -z "${KEYSTORE_PASSWORD:-}" ] || \
              [ -z "${KEY_ALIAS:-}" ]; then
             echo "Secrets keystore lama belum lengkap."
-            echo "Build dihentikan agar kompatibilitas update tetap terjaga."
+            echo "Build dihentikan untuk menjaga kompatibilitas update."
             exit 1
           fi
 
@@ -133,12 +135,35 @@ jobs:
             -storepass "$KEYSTORE_PASSWORD" \
             -alias "$KEY_ALIAS" >/dev/null
 
+          # Ambil fingerprint sertifikat keystore.
+          keytool -list -v \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" \
+            > "$RUNNER_TEMP/keystore-info.txt"
+
+          KEYSTORE_SHA256="$(
+            grep -m1 'SHA256:' "$RUNNER_TEMP/keystore-info.txt" \
+            | sed 's/.*SHA256: //' \
+            | tr -d ':[:space:]' \
+            | tr '[:lower:]' '[:upper:]'
+          )"
+
+          test -n "$KEYSTORE_SHA256" || {
+            echo "Fingerprint keystore tidak berhasil dibaca."
+            exit 1
+          }
+
           {
             echo "TOKOKU_KEYSTORE_FILE=$KEYSTORE"
             echo "TOKOKU_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
             echo "TOKOKU_KEY_ALIAS=$KEY_ALIAS"
             echo "TOKOKU_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            echo "KEYSTORE_SHA256=$KEYSTORE_SHA256"
           } >> "$GITHUB_ENV"
+
+          echo "Fingerprint SHA-256 keystore berhasil dibaca."
+          echo "Fingerprint: $KEYSTORE_SHA256"
 
       - name: Verify identity and build signed APK
         shell: bash
@@ -149,30 +174,57 @@ jobs:
 
           grep -Fq "applicationId 'com.tokoku.app'" app/build.gradle
           grep -Eq 'versionCode[[:space:]]+177' app/build.gradle
-          grep -Fq "versionName '3.22.37-v177-responsive-header-kasir'" app/build.gradle
+          grep -Fq \
+            "versionName '3.22.37-v177-responsive-header-kasir'" \
+            app/build.gradle
 
           gradle :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK and prepare artifact
+      - name: Verify APK signature and identity
         shell: bash
         run: |
           set -euo pipefail
 
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
 
           test -s "$APK"
 
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" \
+            | tee "$RUNNER_TEMP/apk-signature.txt"
 
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" \
+          APK_SHA256="$(
+            grep -m1 'Signer #1 certificate SHA-256 digest:' \
+              "$RUNNER_TEMP/apk-signature.txt" \
+            | awk '{print $NF}' \
+            | tr -d ':[:space:]' \
+            | tr '[:lower:]' '[:upper:]'
+          )"
+
+          test -n "$APK_SHA256" || {
+            echo "Fingerprint sertifikat APK tidak ditemukan."
+            exit 1
+          }
+
+          if [ "$APK_SHA256" != "$KEYSTORE_SHA256" ]; then
+            echo "Fingerprint APK tidak cocok dengan keystore."
+            exit 1
+          fi
+
+          echo "Fingerprint APK cocok dengan keystore yang digunakan."
+
+          "$AAPT" dump badging "$APK" \
             | tee "$RUNNER_TEMP/apk-info.txt"
 
-          grep -Fq "package: name='com.tokoku.app'" "$RUNNER_TEMP/apk-info.txt"
-          grep -Fq "versionCode='177'" "$RUNNER_TEMP/apk-info.txt"
+          grep -Fq "package: name='com.tokoku.app'" \
+            "$RUNNER_TEMP/apk-info.txt"
+          grep -Fq "versionCode='177'" \
+            "$RUNNER_TEMP/apk-info.txt"
 
           mkdir -p output
-
-          cp "$APK" output/UsahoDen-v177-Header-Kasir-Responsif.apk
+          cp "$APK" \
+            output/UsahoDen-v177-Header-Kasir-Responsif.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
